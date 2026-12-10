@@ -76,6 +76,59 @@ Parameters:
     Type: String
     Default: json
     AllowedValues: ['json', 'text']
+  EnableRevocation:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      Deny the live AWS sessions of users who are deprovisioned (see REVOKE_ON) by adding
+      their Identity Store id to a dedicated deny-list SCP and/or managed policy. Creates
+      a second Lambda with write access to those policies only. Needs PruneUsers or the
+      managed-group prefix to be meaningful, and must be deployed in the organization
+      management account (or a delegated policy-administration account) for the SCP.
+  RevokeScpArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ARN of a dedicated, otherwise empty service control policy attached where the
+      synced users have access (usually the root). The revoker owns its content. Empty =
+      no SCP (member accounts not covered).
+  RevokeManagedPolicyArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ARN of a dedicated customer managed policy, in this account, attached to the
+      permission sets used in this account (SCPs do not apply to the management
+      account). The revoker owns its content. Empty = none.
+  RevokeOn:
+    Type: String
+    Default: 'deleted,suspended,archived'
+    Description: >-
+      Comma-separated Google states that trigger a revocation when a user leaves the
+      synced groups: deleted, suspended, archived, removed (still active, only left the
+      groups).
+  RevokeMaxPerRun:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: Stop the sync run, before any membership change, when more users than this would be revoked at once.
+  RevokeHoldHours:
+    Type: Number
+    Default: 13
+    MinValue: 1
+    Description: Hours a user stays on the deny list after it was added. Keep it above the longest permission set session duration (max 12).
+  RevokerFunctionName:
+    Type: String
+    Default: gws-identitycenter-sync-revoker
+
+Conditions:
+  RevocationEnabled: !Equals [!Ref EnableRevocation, 'true']
+  HasRevokeScp: !And
+    - !Condition RevocationEnabled
+    - !Not [!Equals [!Ref RevokeScpArn, '']]
+  HasRevokeManagedPolicy: !And
+    - !Condition RevocationEnabled
+    - !Not [!Equals [!Ref RevokeManagedPolicyArn, '']]
 
 Resources:
   GoogleCredentialsSecret:
@@ -126,6 +179,9 @@ Resources:
           STATE_KEY: !Ref StateKey
           LOG_LEVEL: !Ref LogLevel
           LOG_FORMAT: !Ref LogFormat
+          REVOKER_FUNCTION: !If [RevocationEnabled, !Ref RevokerFunction, '']
+          REVOKE_ON: !Ref RevokeOn
+          REVOKE_MAX_PER_RUN: !Ref RevokeMaxPerRun
       Policies:
         - Statement:
             - Sid: IdentityStoreReadWrite
@@ -174,6 +230,102 @@ Resources:
       LogGroupName: !Sub '/aws/lambda/${SyncFunction}'
       RetentionInDays: !Ref LogRetentionDays
 
+  # The sync may only call the revoker; it never touches the deny-list policies itself.
+  SyncInvokeRevokerPolicy:
+    Type: AWS::IAM::Policy
+    Condition: RevocationEnabled
+    Properties:
+      PolicyName: invoke-revoker
+      Roles: [!Ref SyncFunctionRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: InvokeRevoker
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !GetAtt RevokerFunction.Arn
+
+  # Separate role: write access to the two deny-list policies only.
+  RevokerRole:
+    Type: AWS::IAM::Role
+    Condition: RevocationEnabled
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - !If
+          - HasRevokeScp
+          - PolicyName: deny-list-scp
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Sid: DenyListScp
+                  Effect: Allow
+                  Action:
+                    - organizations:DescribePolicy
+                    - organizations:UpdatePolicy
+                  Resource: !Ref RevokeScpArn
+          - !Ref AWS::NoValue
+        - !If
+          - HasRevokeManagedPolicy
+          - PolicyName: deny-list-managed-policy
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Sid: DenyListManagedPolicy
+                  Effect: Allow
+                  Action:
+                    - iam:GetPolicy
+                    - iam:GetPolicyVersion
+                    - iam:ListPolicyVersions
+                    - iam:CreatePolicyVersion
+                    - iam:DeletePolicyVersion
+                  Resource: !Ref RevokeManagedPolicyArn
+          - !Ref AWS::NoValue
+
+  RevokerFunction:
+    Type: AWS::Serverless::Function
+    Condition: RevocationEnabled
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Ref RevokerFunctionName
+      Runtime: provided.al2023
+      Handler: bootstrap
+      Architectures: [arm64]
+      MemorySize: 128
+      Timeout: 60
+      # One writer at a time: each call reads, merges and rewrites the policies.
+      ReservedConcurrentExecutions: 1
+      Role: !GetAtt RevokerRole.Arn
+      Environment:
+        Variables:
+          REVOKE_SCP_ARN: !Ref RevokeScpArn
+          REVOKE_MANAGED_POLICY_ARN: !Ref RevokeManagedPolicyArn
+          REVOKE_HOLD_HOURS: !Ref RevokeHoldHours
+          DRY_RUN: !Ref DryRun
+          LOG_LEVEL: !Ref LogLevel
+          LOG_FORMAT: !Ref LogFormat
+      Events:
+        Expire:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 hour)
+
+  RevokerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: RevocationEnabled
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${RevokerFunction}'
+      RetentionInDays: !Ref LogRetentionDays
+
 Outputs:
   FunctionArn:
     Value: !GetAtt SyncFunction.Arn
@@ -181,3 +333,6 @@ Outputs:
     Value: !Ref GoogleCredentialsSecret
   StateBucketName:
     Value: !Ref StateBucket
+  RevokerFunctionArn:
+    Condition: RevocationEnabled
+    Value: !GetAtt RevokerFunction.Arn

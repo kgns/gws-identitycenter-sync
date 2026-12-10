@@ -1,9 +1,18 @@
 package google
 
 import (
+	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path"
 	"testing"
+
+	admin "google.golang.org/api/admin/directory/v1"
+	"google.golang.org/api/option"
+
+	"github.com/kgns/gws-identitycenter-sync/internal/model"
 )
 
 func testClient() *Client { return &Client{log: slog.New(slog.NewTextHandler(io.Discard, nil))} }
@@ -73,5 +82,48 @@ func TestNilCollectionsYieldEmpty(t *testing.T) {
 	c := testClient()
 	if c.phoneNumbers(nil) != nil || c.addresses(nil) != nil || c.pickTitle(nil) != "" || c.pickLanguage(nil) != "" {
 		t.Fatal("nil interface should yield empty results")
+	}
+}
+
+func TestUserStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch path.Base(r.URL.Path) {
+		case "active@x.com":
+			_, _ = w.Write([]byte(`{"primaryEmail":"active@x.com"}`))
+		case "suspended@x.com":
+			_, _ = w.Write([]byte(`{"primaryEmail":"suspended@x.com","suspended":true}`))
+		case "archived@x.com":
+			_, _ = w.Write([]byte(`{"primaryEmail":"archived@x.com","archived":true,"suspended":true}`))
+		case "gone@x.com":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"Resource Not Found: userKey"}}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"code":500,"message":"backend error"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	svc, err := admin.NewService(context.Background(), option.WithHTTPClient(srv.Client()), option.WithEndpoint(srv.URL+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testClient()
+	c.svc = svc
+
+	for key, want := range map[string]model.UserStatus{
+		"active@x.com":    model.StatusActive,
+		"suspended@x.com": model.StatusSuspended,
+		"archived@x.com":  model.StatusArchived,
+		"gone@x.com":      model.StatusDeleted,
+	} {
+		got, err := c.UserStatus(context.Background(), key)
+		if err != nil || got != want {
+			t.Errorf("%s: want %s, got %s (%v)", key, want, got, err)
+		}
+	}
+	if _, err := c.UserStatus(context.Background(), "broken@x.com"); err == nil {
+		t.Error("a server error must not be reported as a status")
 	}
 }

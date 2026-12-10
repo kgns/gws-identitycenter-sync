@@ -14,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/identitystore"
+	awslambda "github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/ssoadmin"
@@ -21,12 +22,14 @@ import (
 	"github.com/kgns/gws-identitycenter-sync/internal/config"
 	"github.com/kgns/gws-identitycenter-sync/internal/google"
 	"github.com/kgns/gws-identitycenter-sync/internal/identitycenter"
+	"github.com/kgns/gws-identitycenter-sync/internal/logging"
+	"github.com/kgns/gws-identitycenter-sync/internal/revoke"
 	"github.com/kgns/gws-identitycenter-sync/internal/state"
 	syncengine "github.com/kgns/gws-identitycenter-sync/internal/sync"
 )
 
 func main() {
-	log := newLogger()
+	log := logging.New()
 
 	if os.Getenv("AWS_LAMBDA_FUNCTION_NAME") != "" {
 		lambda.Start(func(ctx context.Context) error { return run(ctx, log) })
@@ -98,13 +101,22 @@ func run(ctx context.Context, log *slog.Logger) error {
 	}
 
 	engine := syncengine.NewEngine(gws, ic, store, cfg.ManagedGroupPrefix, cfg.PruneUsers, cfg.DryRun, log)
+	if cfg.RevokerFunction != "" {
+		engine.WithRevocation(syncengine.Revocation{
+			Revoker:   revoke.NewInvoker(awslambda.NewFromConfig(awsCfg), cfg.RevokerFunction),
+			Status:    gws,
+			On:        cfg.RevokeOn,
+			MaxPerRun: cfg.RevokeMaxPerRun,
+		})
+		log.Info("session revocation enabled", "revoker", cfg.RevokerFunction, "max_per_run", cfg.RevokeMaxPerRun)
+	}
 	stats, err := engine.Run(ctx)
 	if err != nil {
 		return err
 	}
 	log.Info("sync complete",
 		"users_created", stats.UsersCreated, "users_updated", stats.UsersUpdated,
-		"users_renamed", stats.UsersRenamed, "users_deleted", stats.UsersDeleted,
+		"users_renamed", stats.UsersRenamed, "users_deleted", stats.UsersDeleted, "users_revoked", stats.UsersRevoked,
 		"groups_created", stats.GroupsCreated, "groups_renamed", stats.GroupsRenamed, "groups_deleted", stats.GroupsDeleted,
 		"memberships_added", stats.MembershipsAdded, "memberships_removed", stats.MembershipsRemoved,
 		"errors", stats.Errors)
@@ -140,23 +152,4 @@ func resolveIdentityStoreID(ctx context.Context, c *ssoadmin.Client) (string, er
 	default:
 		return "", fmt.Errorf("found %d Identity Center instances; set IDENTITY_STORE_ID explicitly", len(out.Instances))
 	}
-}
-
-// newLogger builds the slog logger from LOG_LEVEL (debug|info|warn|error, default info)
-// and LOG_FORMAT (json|text, default json).
-func newLogger() *slog.Logger {
-	level := slog.LevelInfo
-	switch strings.ToLower(os.Getenv("LOG_LEVEL")) {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn", "warning":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	}
-	opts := &slog.HandlerOptions{Level: level}
-	if strings.EqualFold(os.Getenv("LOG_FORMAT"), "text") {
-		return slog.New(slog.NewTextHandler(os.Stdout, opts))
-	}
-	return slog.New(slog.NewJSONHandler(os.Stdout, opts))
 }

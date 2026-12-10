@@ -10,8 +10,9 @@
 // Ordering is load-bearing:
 //  1. create/update/rename users (so memberships can reference them)
 //  2. create/rename groups
-//  3. reconcile memberships (add missing, remove extra)
-//  4. destructive deletes last (groups, then optionally prune users)
+//  3. revoke the live sessions of departing users, when enabled (see revoke.go)
+//  4. reconcile memberships (add missing, remove extra)
+//  5. destructive deletes last (groups, then optionally prune users)
 package sync
 
 import (
@@ -51,6 +52,8 @@ type Engine struct {
 	prune   bool
 	dryRun  bool
 	log     *slog.Logger
+
+	revocation *Revocation // nil = never revoke sessions
 }
 
 func NewEngine(desired DesiredSource, target Target, store state.Store, managedGroupPrefix string, prune, dryRun bool, log *slog.Logger) *Engine {
@@ -70,6 +73,7 @@ func NewEngine(desired DesiredSource, target Target, store state.Store, managedG
 
 type Stats struct {
 	UsersCreated, UsersUpdated, UsersRenamed, UsersDeleted int
+	UsersRevoked                                           int
 	GroupsCreated, GroupsRenamed, GroupsDeleted            int
 	MembershipsAdded, MembershipsRemoved                   int
 	Errors                                                 int
@@ -195,7 +199,16 @@ func (e *Engine) Run(ctx context.Context) (Stats, error) {
 		}
 	}
 
-	// 3. Memberships per desired group (current is now rename-consistent).
+	// 3. Revoke the live sessions of departing users before their memberships go,
+	// while current memberships still show who is leaving.
+	plan := revocationPlan{held: map[string]bool{}, carried: map[string]bool{}}
+	if e.revocation != nil {
+		if plan, err = e.planRevocations(ctx, desired, current, userID, prev, next, &st, record); err != nil {
+			return st, err
+		}
+	}
+
+	// 4. Memberships per desired group (current is now rename-consistent).
 	for key, dg := range desired.Groups {
 		want := toSet(dg.MemberKeys)
 		have := toSet(current.Groups[key].MemberKeys) // empty for newly-created groups
@@ -227,11 +240,11 @@ func (e *Engine) Run(ctx context.Context) (Stats, error) {
 		}
 	}
 
-	// 4. Destructive deletes — only within the managed prefix.
+	// 5. Destructive deletes — only within the managed prefix.
 	if e.prefix == "" {
 		e.log.Info("MANAGED_GROUP_PREFIX unset: skipping group deletion and user pruning")
 	} else {
-		e.deletes(ctx, desired, current, &st, record)
+		e.deletes(ctx, desired, current, plan, currentUserByID, &st, record)
 	}
 
 	if !e.dryRun {
@@ -243,7 +256,7 @@ func (e *Engine) Run(ctx context.Context) (Stats, error) {
 	return st, nil
 }
 
-func (e *Engine) deletes(ctx context.Context, desired, current model.Directory, st *Stats, record func(error)) {
+func (e *Engine) deletes(ctx context.Context, desired, current model.Directory, plan revocationPlan, currentUserByID map[string]string, st *Stats, record func(error)) {
 	managedUserKeys := map[string]struct{}{}
 	for key, cg := range current.Groups {
 		if !e.managed(key) {
@@ -273,11 +286,22 @@ func (e *Engine) deletes(ctx context.Context, desired, current model.Directory, 
 	if !e.prune {
 		return
 	}
+	// Users from earlier runs' pending revocations lost their memberships back then, so
+	// they are pruned by id once their revocation is done.
+	for id := range plan.carried {
+		if uk, ok := currentUserByID[id]; ok {
+			managedUserKeys[uk] = struct{}{}
+		}
+	}
 	for uk := range managedUserKeys {
 		if _, ok := desired.Users[uk]; ok {
 			continue
 		}
 		cu := current.Users[uk]
+		if plan.held[cu.ICUserID] {
+			e.log.Warn("deferring user deletion until their sessions are revoked", "email", cu.PrimaryEmail, "user_id", cu.ICUserID)
+			continue
+		}
 		if err := e.target.DeleteUser(ctx, cu.ICUserID, cu.PrimaryEmail); err != nil {
 			record(err)
 		} else {

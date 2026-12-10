@@ -58,6 +58,9 @@ Stateless by default — matching is by natural key (email / display name). Set
 | `DRY_RUN` | no | `true` logs intended changes without applying. Start `true` on a new deployment, then flip to `false` once a dry run looks right |
 | `STATE_BUCKET` | no | S3 bucket for the join-table state — enables rename-survival. Empty = stateless |
 | `STATE_KEY` | no | state object key (default `state.json`) |
+| `REVOKER_FUNCTION` | no | revoker Lambda name/ARN. Set = revoke the live sessions of deprovisioned users (see **Session revocation**). Needs `STATE_BUCKET` |
+| `REVOKE_ON` | no | Google states that trigger a revocation, comma-separated: `deleted`, `suspended`, `archived`, `removed` (still active, only left the synced groups). Default `deleted,suspended,archived` |
+| `REVOKE_MAX_PER_RUN` | no | stop the run, before any membership change, when more users would be revoked at once (default `10`) |
 | `LOG_LEVEL` | no | `debug` / `info` / `warn` / `error` (default `info`) |
 | `LOG_FORMAT` | no | `json` / `text` (default `json`) |
 | `AWS_REGION` | yes | set automatically on Lambda |
@@ -74,6 +77,39 @@ applied as an in-place update that keeps the Identity Store id and any direct ac
 assignments. Without it, the tool is stateless and an email change is a delete+recreate
 (group access self-heals; direct assignments are lost). See
 [IMPLEMENTATION.md](IMPLEMENTATION.md#recovering-rename-survival-with-an-optional-state-file-state_bucket).
+
+## Session revocation
+
+Deleting a user in Identity Center stops new sign-ins, but IAM role sessions the user
+already holds keep working until they expire, up to 12 hours later. With
+`EnableRevocation=true` the sync also blocks those sessions:
+
+1. When a user leaves every synced group, the sync looks them up in Google. If they are
+   deleted, suspended or archived (`REVOKE_ON`), it calls the revoker Lambda
+   synchronously **before** removing them.
+2. The revoker adds the user's Identity Store id to an explicit Deny on
+   `identitystore:userId` in a dedicated SCP (member accounts) and/or a dedicated
+   customer managed policy attached to the permission sets used in the management
+   account, which SCPs do not cover. Their live sessions stop working right away.
+3. An hourly run removes each user after `RevokeHoldHours` (default 13), once every
+   session they could hold has expired, so the policies stay within their size limits.
+
+If the lookup or the revocation fails, the user's deletion is deferred and the user is
+kept in the state file until a later run succeeds. More than `REVOKE_MAX_PER_RUN`
+revocations in one run stop the run before any membership change.
+
+Setup (once): create both policies with the placeholder content below, attach the SCP
+(usually to the root) and the managed policy to every permission set assigned in the
+management account, then deploy with `EnableRevocation=true`, `RevokeScpArn` and
+`RevokeManagedPolicyArn`. The revoker owns the content of both policies; in Terraform,
+use `lifecycle { ignore_changes = [content] }` (SCP) / `[policy]` (managed policy).
+
+```json
+{"Version":"2012-10-17","Statement":[{"Sid":"GwsSyncRevokePlaceholder","Effect":"Deny","Action":"*","Resource":"*","Condition":{"StringEquals":{"identitystore:userId":["none"]}}}]}
+```
+
+Details and limits are in
+[IMPLEMENTATION.md](IMPLEMENTATION.md#session-revocation-enablerevocation).
 
 ## Deploy from the Serverless Application Repository
 
@@ -128,4 +164,5 @@ go run ./cmd/sync
 Granted by `template.yaml`: the `identitystore:*` read/write actions listed in
 [IMPLEMENTATION.md](IMPLEMENTATION.md#aws-iam-required-lambda-execution-role) plus
 `secretsmanager:GetSecretValue` on the Google-credentials secret only. **No SCIM
-token.**
+token.** With `EnableRevocation=true`, the sync role may also invoke the revoker, and
+the revoker has its own role with write access to the two deny-list policies only.

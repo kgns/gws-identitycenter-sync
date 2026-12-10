@@ -173,6 +173,66 @@ to `member.Status == "ACTIVE"`:
 - **Rate limits.** Identity Store APIs have modest TPS quotas; for large directories
   add client-side throttling/backoff (the SDK already retries throttles).
 
+## Session revocation (`EnableRevocation`)
+
+IAM role sessions that Identity Center created keep working after the user is deleted,
+until the permission set's session duration ends (up to 12 hours). AWS documents one
+way to end them early: an explicit Deny with the condition key `identitystore:userId`.
+SCPs do not apply to the management account, so a permission set used there needs the
+same Deny in one of its own policies.
+
+### Who is revoked
+
+After users and groups are created or renamed, and **before** memberships are
+reconciled, the engine collects the Identity Center users who are members of a synced
+group (or of a managed group deleted in Google) but no longer desired, plus the users
+still pending from earlier runs. For each it calls Google `Users.Get` (by Google id from
+the state file, else by email): 404 = `deleted`, else `archived`, `suspended` or
+`active` (`removed`). Users whose state is in `REVOKE_ON` are sent to the revoker in one
+synchronous call.
+
+- A lookup or revoker failure counts as a run error. The user's membership is still
+  removed (that stops new role sessions), but the deletion is deferred and the user is
+  saved under `pending_revocations` in the state file, keyed by Identity Store id. Later
+  runs retry them, then prune them. That is why revocation needs `STATE_BUCKET`.
+- A user who comes back into a synced group is dropped from the pending list.
+- More than `REVOKE_MAX_PER_RUN` users to revoke stops the run before any membership
+  change, deletion or revocation: a partial Google read looks like mass offboarding.
+- With `DRY_RUN=true` the revocations are only logged.
+
+### The deny list
+
+The revoker Lambda (`cmd/revoker`, `internal/revoke`) owns two dedicated policies:
+
+```
+SCP              covers member accounts      organizations:DescribePolicy / UpdatePolicy
+managed policy   covers management account   iam:GetPolicy[Version] / ListPolicyVersions /
+                 (attached to its perm sets)     CreatePolicyVersion / DeletePolicyVersion
+```
+
+Each holds one `Deny * on *` statement per UTC hour in which users were added, with the
+hour in the Sid (`GwsSyncRevoke2026121009`) and the user ids in a `StringEquals`
+condition list. So the policies are the whole state: each call reads both, merges them
+(the union, in case an earlier call wrote only one), adds the requested ids to the
+current hour (moving an id that is already listed), drops hours older than
+`REVOKE_HOLD_HOURS` after their end, and writes each policy whose content changed: the
+SCP first. With an empty list it writes the `GwsSyncRevokePlaceholder` statement, which
+matches no user. Statements with other Sids are kept unchanged.
+
+- **Size limits.** SCP 5,120 characters, managed policy 6,144. One id takes about 40
+  characters, one hour statement about 110, so the SCP holds roughly 90 users within a
+  13-hour window. The revoker checks every policy before writing any, and fails rather
+  than drop an id early.
+- **Managed policy versions.** IAM keeps 5; the revoker deletes the oldest non-default
+  version before it creates the new default.
+- **One writer.** The revoker has a reserved concurrency of 1. A sync call that is
+  throttled while the hourly run is busy is retried by the SDK, then by the next sync.
+- **Hand edits.** Edit both policies or neither: the union brings a removed id back from
+  the other policy. A statement under the `GwsSyncRevoke` prefix that is not an hour
+  bucket is an error.
+- **Hold period.** Keep `RevokeHoldHours` above the longest permission set session
+  duration. Removing a user earlier gives their remaining sessions their access back.
+
 ## Before you enable this
 
 - **Run a single writer.** Mutating the Identity Store API while SCIM is also

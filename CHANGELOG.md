@@ -7,6 +7,20 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 
 ## [Unreleased]
 
+### Added
+
+- Session revocation (`EnableRevocation`, off by default). Users who leave the synced
+  groups and are deleted, suspended or archived in Google (`REVOKE_ON`) have their live
+  AWS sessions denied by a separate revoker Lambda, through a dedicated SCP and/or
+  customer managed policy keyed on `identitystore:userId`, before they are pruned. Each
+  user is held for `RevokeHoldHours` (default 13). Failed revocations defer the user's
+  deletion and are retried from the state file; `REVOKE_MAX_PER_RUN` (default 10) stops a
+  run that would revoke more users at once.
+
+### Changed
+
+- AWS SDK for Go v2 modules updated.
+
 ## [1.0.1] - 2026-06-26
 
 ### Fixed

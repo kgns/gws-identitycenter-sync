@@ -6,12 +6,15 @@ package google
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"golang.org/x/oauth2/google"
 	admin "google.golang.org/api/admin/directory/v1"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
 	"github.com/kgns/gws-identitycenter-sync/internal/model"
@@ -189,6 +192,28 @@ func (c *Client) userProfile(ctx context.Context, email string) (model.User, boo
 		PhoneNumbers:      c.phoneNumbers(u.Phones),
 		Addresses:         c.addresses(u.Addresses),
 	}, true, nil
+}
+
+// UserStatus looks up a user by Google id or primary email and reports whether it is
+// active, suspended, archived or deleted (not found). Any other error is returned, so
+// the caller never mistakes a failed lookup for a deletion or for an active user.
+func (c *Client) UserStatus(ctx context.Context, userKey string) (model.UserStatus, error) {
+	u, err := c.svc.Users.Get(userKey).Context(ctx).Do()
+	if err != nil {
+		var gerr *googleapi.Error
+		if errors.As(err, &gerr) && gerr.Code == http.StatusNotFound {
+			return model.StatusDeleted, nil
+		}
+		return "", fmt.Errorf("get user %s: %w", userKey, err)
+	}
+	switch {
+	case u.Archived:
+		return model.StatusArchived, nil
+	case u.Suspended:
+		return model.StatusSuspended, nil
+	default:
+		return model.StatusActive, nil
+	}
 }
 
 // The Directory API returns these collection attributes as untyped JSON (interface{}).

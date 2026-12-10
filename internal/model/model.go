@@ -97,6 +97,26 @@ func NewDirectory() Directory {
 	return Directory{Users: map[string]User{}, Groups: map[string]Group{}}
 }
 
+// UserStatus is a user's account state in the source directory, used to decide whether a
+// user who dropped out of the synced groups should have their live AWS sessions revoked.
+type UserStatus string
+
+const (
+	StatusActive    UserStatus = "active"    // still active; only left the synced groups
+	StatusSuspended UserStatus = "suspended" // suspended in the directory
+	StatusArchived  UserStatus = "archived"  // archived in the directory
+	StatusDeleted   UserStatus = "deleted"   // no longer exists in the directory
+)
+
+// RevokeReason is the reason reported for a revocation of a user in the given state.
+// An active user is reported as "removed": they only left the synced groups.
+func (s UserStatus) RevokeReason() string {
+	if s == StatusActive {
+		return "removed"
+	}
+	return string(s)
+}
+
 // UserChanged reports whether the desired user's mutable attributes differ from the
 // current one (ignores IDs and email, the match key). Optional extended attributes are
 // compared only when the desired side provides them: because the writer never clears an

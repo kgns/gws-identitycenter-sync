@@ -29,6 +29,21 @@ before deploying into a production organization, and note:
 - **Single writer.** Do not run this alongside SCIM provisioning against the same
   directory — concurrent writers cause drift.
 
+## Session revocation (`EnableRevocation`)
+
+Turning on revocation adds a second Lambda, the revoker, with its own role:
+
+- `organizations:DescribePolicy`, `organizations:UpdatePolicy` on the one deny-list SCP
+  (`RevokeScpArn`), and
+- `iam:GetPolicy`, `GetPolicyVersion`, `ListPolicyVersions`, `CreatePolicyVersion`,
+  `DeletePolicyVersion` on the one deny-list managed policy (`RevokeManagedPolicyArn`).
+
+The sync role gains only `lambda:InvokeFunction` on the revoker. Whoever can change the
+revoker's code or input can deny any Identity Center user in every account the SCP is
+attached to, so treat the revoker like the sync itself. The SCP never applies to the
+management account, so it cannot lock out the organization. Use dedicated policies: the
+revoker rewrites their content.
+
 ## Supported versions
 
 Fixes are released against the latest published version. Older versions are not patched.

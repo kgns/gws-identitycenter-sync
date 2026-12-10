@@ -10,6 +10,11 @@
 // optimization layer: losing the state file degrades to natural-key matching, it does
 // not break correctness. Backed by S3 (enable bucket versioning); a no-op store keeps
 // the stateless behavior when STATE_BUCKET is unset.
+//
+// The state also carries pending revocations: users who left the synced groups and
+// whose live AWS sessions must be denied, but whose revocation has not succeeded yet.
+// They are kept (and their deletion deferred) until a later run revokes them, because
+// once their memberships are gone nothing else would find them again.
 package state
 
 import (
@@ -19,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -35,14 +41,23 @@ type GroupRecord struct {
 	DisplayName string `json:"display_name"`
 }
 
-// State is the persisted join table, keyed by Google's immutable ids.
+// PendingRecord is a user whose live sessions still have to be revoked.
+type PendingRecord struct {
+	Email      string    `json:"email"`
+	GoogleID   string    `json:"google_id,omitempty"`
+	DetectedAt time.Time `json:"detected_at"`
+}
+
+// State is the persisted join table, keyed by Google's immutable ids, plus the pending
+// revocations, keyed by Identity Store user id.
 type State struct {
-	Users  map[string]UserRecord  `json:"users"`
-	Groups map[string]GroupRecord `json:"groups"`
+	Users   map[string]UserRecord    `json:"users"`
+	Groups  map[string]GroupRecord   `json:"groups"`
+	Pending map[string]PendingRecord `json:"pending_revocations,omitempty"`
 }
 
 func New() State {
-	return State{Users: map[string]UserRecord{}, Groups: map[string]GroupRecord{}}
+	return State{Users: map[string]UserRecord{}, Groups: map[string]GroupRecord{}, Pending: map[string]PendingRecord{}}
 }
 
 // Store loads/saves the join table.
@@ -105,6 +120,9 @@ func (s *S3Store) Load(ctx context.Context) (State, error) {
 	}
 	if st.Groups == nil {
 		st.Groups = map[string]GroupRecord{}
+	}
+	if st.Pending == nil {
+		st.Pending = map[string]PendingRecord{}
 	}
 	return st, nil
 }

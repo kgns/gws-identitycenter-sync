@@ -7,8 +7,12 @@ package config
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/kgns/gws-identitycenter-sync/internal/model"
 )
 
 type Config struct {
@@ -39,6 +43,53 @@ type Config struct {
 
 	DryRun     bool // log intended changes without applying
 	PruneUsers bool // delete IC users no longer desired (only within managed groups; needs ManagedGroupPrefix)
+
+	// Session revocation (optional). RevokerFunction is the revoker Lambda's name or ARN;
+	// empty disables revocation. RevokeOn lists the directory states that trigger it.
+	RevokerFunction string
+	RevokeOn        map[model.UserStatus]bool
+	RevokeMaxPerRun int
+}
+
+// DefaultRevokeOn is the REVOKE_ON default: users who were deleted, suspended or archived
+// in Google. Users who only left the synced groups ("removed") are excluded, because that
+// is usually a role change rather than offboarding.
+const DefaultRevokeOn = "deleted,suspended,archived"
+
+// DefaultRevokeMaxPerRun is the REVOKE_MAX_PER_RUN default.
+const DefaultRevokeMaxPerRun = 10
+
+// revokeOnValues maps REVOKE_ON values to directory states.
+var revokeOnValues = map[string]model.UserStatus{
+	"deleted":   model.StatusDeleted,
+	"suspended": model.StatusSuspended,
+	"archived":  model.StatusArchived,
+	"removed":   model.StatusActive,
+}
+
+// parseRevokeOn parses a comma-separated REVOKE_ON value.
+func parseRevokeOn(s string) (map[model.UserStatus]bool, error) {
+	out := map[model.UserStatus]bool{}
+	for _, f := range strings.Split(s, ",") {
+		f = strings.ToLower(strings.TrimSpace(f))
+		if f == "" {
+			continue
+		}
+		st, ok := revokeOnValues[f]
+		if !ok {
+			valid := make([]string, 0, len(revokeOnValues))
+			for k := range revokeOnValues {
+				valid = append(valid, k)
+			}
+			sort.Strings(valid)
+			return nil, fmt.Errorf("REVOKE_ON: unknown value %q (valid: %s)", f, strings.Join(valid, ", "))
+		}
+		out[st] = true
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("REVOKE_ON is empty: list at least one of deleted, suspended, archived, removed")
+	}
+	return out, nil
 }
 
 func env(k, def string) string {
@@ -87,6 +138,23 @@ func LoadFromEnv() (Config, error) {
 		ManagedGroupPrefix:      os.Getenv("MANAGED_GROUP_PREFIX"),
 		DryRun:                  envBool("DRY_RUN"),
 		PruneUsers:              envBool("PRUNE_USERS"),
+		RevokerFunction:         strings.TrimSpace(os.Getenv("REVOKER_FUNCTION")),
+	}
+
+	if c.RevokerFunction != "" {
+		on, err := parseRevokeOn(env("REVOKE_ON", DefaultRevokeOn))
+		if err != nil {
+			return c, err
+		}
+		c.RevokeOn = on
+		c.RevokeMaxPerRun = DefaultRevokeMaxPerRun
+		if raw := strings.TrimSpace(os.Getenv("REVOKE_MAX_PER_RUN")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 {
+				return c, fmt.Errorf("REVOKE_MAX_PER_RUN must be a positive integer, got %q", raw)
+			}
+			c.RevokeMaxPerRun = n
+		}
 	}
 
 	if raw := os.Getenv("GOOGLE_CREDENTIALS"); raw != "" {
@@ -118,5 +186,42 @@ func (c Config) Validate() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required configuration: %s", strings.Join(missing, ", "))
 	}
+	if c.RevokerFunction != "" && c.StateBucket == "" {
+		return fmt.Errorf("REVOKER_FUNCTION needs STATE_BUCKET: failed revocations are kept in the state file for the next run")
+	}
 	return nil
+}
+
+// RevokerConfig is the revoker Lambda's configuration.
+type RevokerConfig struct {
+	Region           string
+	SCPArn           string        // REVOKE_SCP_ARN: deny-list service control policy (ARN or p-... id)
+	ManagedPolicyARN string        // REVOKE_MANAGED_POLICY_ARN: deny-list customer managed policy
+	Hold             time.Duration // REVOKE_HOLD_HOURS: how long a user stays denied
+	DryRun           bool
+}
+
+// DefaultRevokeHoldHours covers the longest IAM role session (12 hours) plus a margin.
+const DefaultRevokeHoldHours = 13
+
+// LoadRevokerFromEnv reads the revoker configuration from the environment.
+func LoadRevokerFromEnv() (RevokerConfig, error) {
+	c := RevokerConfig{
+		Region:           env("AWS_REGION", os.Getenv("AWS_DEFAULT_REGION")),
+		SCPArn:           strings.TrimSpace(os.Getenv("REVOKE_SCP_ARN")),
+		ManagedPolicyARN: strings.TrimSpace(os.Getenv("REVOKE_MANAGED_POLICY_ARN")),
+		Hold:             DefaultRevokeHoldHours * time.Hour,
+		DryRun:           envBool("DRY_RUN"),
+	}
+	if raw := strings.TrimSpace(os.Getenv("REVOKE_HOLD_HOURS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return c, fmt.Errorf("REVOKE_HOLD_HOURS must be a positive integer, got %q", raw)
+		}
+		c.Hold = time.Duration(n) * time.Hour
+	}
+	if c.Region == "" {
+		return c, fmt.Errorf("missing required configuration: AWS_REGION")
+	}
+	return c, nil
 }
