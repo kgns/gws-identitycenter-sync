@@ -19,7 +19,8 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 
 ### Changed
 
-- AWS SDK for Go v2 modules updated.
+- Go 1.26.12 and all dependencies updated (AWS SDK, Google API client, `x/net`, `x/text`,
+  `grpc`, OpenTelemetry), which clears every finding `govulncheck` reported.
 
 ## [1.0.1] - 2026-06-26
 
