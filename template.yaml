@@ -113,10 +113,13 @@ Parameters:
     MinValue: 1
     Description: Stop the sync run, before any membership change, when more users than this would be revoked at once.
   RevokeHoldHours:
-    Type: Number
-    Default: 13
-    MinValue: 1
-    Description: Hours a user stays on the deny list after it was added. Keep it above the longest permission set session duration (max 12).
+    Type: String
+    Default: auto
+    AllowedPattern: '^(auto|[1-9][0-9]*)$'
+    Description: >-
+      Hours a user stays on the deny list after it was added. "auto" = the longest
+      permission set session duration plus 1 hour, read on every run (13 hours if it
+      cannot be read). A number fixes it: keep it above the longest session duration.
   RevokerFunctionName:
     Type: String
     Default: gws-identitycenter-sync-revoker
@@ -260,6 +263,22 @@ Resources:
       ManagedPolicyArns:
         - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
       Policies:
+        - PolicyName: read-session-durations
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: FindInstance
+                Effect: Allow
+                Action: sso:ListInstances
+                Resource: '*'
+              - Sid: ReadPermissionSets
+                Effect: Allow
+                Action:
+                  - sso:ListPermissionSets
+                  - sso:DescribePermissionSet
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:sso:::instance/*'
+                  - !Sub 'arn:${AWS::Partition}:sso:::permissionSet/*'
         - !If
           - HasRevokeScp
           - PolicyName: deny-list-scp
@@ -310,6 +329,7 @@ Resources:
           REVOKE_SCP_ARN: !Ref RevokeScpArn
           REVOKE_MANAGED_POLICY_ARN: !Ref RevokeManagedPolicyArn
           REVOKE_HOLD_HOURS: !Ref RevokeHoldHours
+          IDENTITY_STORE_ID: !Ref IdentityStoreId
           DRY_RUN: !Ref DryRun
           LOG_LEVEL: !Ref LogLevel
           LOG_FORMAT: !Ref LogFormat

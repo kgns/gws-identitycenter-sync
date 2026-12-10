@@ -48,27 +48,37 @@ type target interface {
 	write(ctx context.Context, doc string) error
 }
 
+// HoldSource derives the hold period, for example from the permission sets' session
+// durations (SessionHold).
+type HoldSource interface {
+	Hold(ctx context.Context) (time.Duration, error)
+}
+
 // Service maintains the deny list in its targets.
 type Service struct {
-	targets []target
-	hold    time.Duration
-	dryRun  bool
-	log     *slog.Logger
-	now     func() time.Time
+	targets    []target
+	hold       time.Duration // fixed hold period; 0 = ask holdSource
+	holdSource HoldSource
+	dryRun     bool
+	log        *slog.Logger
+	now        func() time.Time
 }
 
 // Config selects the policies to maintain and how long each user stays denied.
 type Config struct {
-	SCPID            string        // service control policy id (p-...) or ARN; empty = none
-	ManagedPolicyARN string        // customer managed IAM policy ARN; empty = none
-	Hold             time.Duration // how long a user stays on the list after it was last added
-	DryRun           bool
+	SCPID            string // service control policy id (p-...) or ARN; empty = none
+	ManagedPolicyARN string // customer managed IAM policy ARN; empty = none
+	// Hold is how long a user stays on the list after it was last added. Zero derives it
+	// on every call from HoldSource, falling back to FallbackHold when that fails.
+	Hold       time.Duration
+	HoldSource HoldSource
+	DryRun     bool
 }
 
-// NewService builds the service. At least one policy must be configured, and the hold
-// period must be at least an hour, the shortest IAM role session.
+// NewService builds the service. At least one policy must be configured, and a fixed
+// hold period must be at least an hour, the shortest IAM role session.
 func NewService(org OrganizationsAPI, iamAPI IAMAPI, cfg Config, log *slog.Logger) (*Service, error) {
-	s := &Service{hold: cfg.Hold, dryRun: cfg.DryRun, log: log, now: time.Now}
+	s := &Service{hold: cfg.Hold, holdSource: cfg.HoldSource, dryRun: cfg.DryRun, log: log, now: time.Now}
 	if id := SCPIDFromARN(cfg.SCPID); id != "" {
 		s.targets = append(s.targets, &scpTarget{api: org, id: id})
 	}
@@ -78,10 +88,29 @@ func NewService(org OrganizationsAPI, iamAPI IAMAPI, cfg Config, log *slog.Logge
 	if len(s.targets) == 0 {
 		return nil, errors.New("no deny-list policy configured: set REVOKE_SCP_ARN and/or REVOKE_MANAGED_POLICY_ARN")
 	}
-	if cfg.Hold < time.Hour {
+	switch {
+	case cfg.Hold == 0 && cfg.HoldSource == nil:
+		return nil, errors.New("no hold period: set a fixed hold or a hold source")
+	case cfg.Hold != 0 && cfg.Hold < time.Hour:
 		return nil, fmt.Errorf("hold period %s is shorter than the shortest IAM role session (1h)", cfg.Hold)
 	}
 	return s, nil
+}
+
+// holdPeriod returns the fixed hold period, or the derived one. A failed derivation
+// falls back to FallbackHold, which is never shorter than a role session: expiring an
+// entry late only keeps the list longer, expiring it early restores access.
+func (s *Service) holdPeriod(ctx context.Context) time.Duration {
+	if s.hold != 0 {
+		return s.hold
+	}
+	d, err := s.holdSource.Hold(ctx)
+	if err != nil {
+		s.log.Warn("could not derive the hold period from the permission sets: using the fallback",
+			"err", err, "fallback", FallbackHold.String())
+		return FallbackHold
+	}
+	return d
 }
 
 // SCPIDFromARN returns the policy id from an Organizations policy ARN
@@ -110,6 +139,8 @@ func (s *Service) Revoke(ctx context.Context, req Request) (Response, error) {
 
 	now := s.now().UTC()
 	hour := now.Truncate(time.Hour)
+	hold := s.holdPeriod(ctx)
+	resp.HoldHours = hold.Hours()
 
 	docs := make([]document, len(s.targets))
 	merged := entries{}
@@ -133,7 +164,7 @@ func (s *Service) Revoke(ctx context.Context, req Request) (Response, error) {
 	}
 
 	for id, h := range merged {
-		if now.After(h.Add(time.Hour + s.hold)) {
+		if now.After(h.Add(time.Hour + hold)) {
 			delete(merged, id)
 			resp.Expired++
 			s.log.Info("hold period ended: removing user from deny list", "user_id", id, "added_hour", h.Format(time.RFC3339))

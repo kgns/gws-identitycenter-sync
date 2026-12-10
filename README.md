@@ -91,8 +91,11 @@ already holds keep working until they expire, up to 12 hours later. With
    `identitystore:userId` in a dedicated SCP (member accounts) and/or a dedicated
    customer managed policy attached to the permission sets used in the management
    account, which SCPs do not cover. Their live sessions stop working right away.
-3. An hourly run removes each user after `RevokeHoldHours` (default 13), once every
-   session they could hold has expired, so the policies stay within their size limits.
+3. An hourly run removes each user after the hold period, once every session they
+   could hold has expired, so the policies stay within their size limits.
+   `RevokeHoldHours=auto` (the default) uses the longest permission set session
+   duration plus 1 hour, read on every run, or 13 hours if it cannot be read; a number
+   fixes it.
 
 If the lookup or the revocation fails, the user's deletion is deferred and the user is
 kept in the state file until a later run succeeds. More than `REVOKE_MAX_PER_RUN`

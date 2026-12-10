@@ -8,9 +8,10 @@
 // policy attached to the permission sets used in the management account, which SCPs do
 // not cover.
 //
-// Each user id is held for a configurable period after it was last added, long enough
-// for every role session the user could hold to expire, then removed so the policies
-// stay within their size limits. Entries are grouped into one statement per UTC hour,
+// Each user id is held for a period after it was last added, long enough for every role
+// session the user could hold to expire, then removed so the policies stay within their
+// size limits. The period is fixed, or derived from the longest permission set session
+// duration (SessionHold). Entries are grouped into one statement per UTC hour,
 // and the hour is encoded in the statement Sid, so the policies themselves are the
 // complete state: there is no separate store to lose or keep in step.
 //
@@ -42,6 +43,8 @@ type Response struct {
 	Expired int  `json:"expired"` // users removed because their hold period ended
 	Denied  int  `json:"denied"`  // users on the deny list after this request
 	Updated bool `json:"updated"` // whether any policy was rewritten
+	// HoldHours is the hold period this request used.
+	HoldHours float64 `json:"hold_hours"`
 }
 
 // userIDPattern is the Identity Store UserId format documented in the Identity Store API

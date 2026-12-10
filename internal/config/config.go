@@ -195,14 +195,14 @@ func (c Config) Validate() error {
 // RevokerConfig is the revoker Lambda's configuration.
 type RevokerConfig struct {
 	Region           string
-	SCPArn           string        // REVOKE_SCP_ARN: deny-list service control policy (ARN or p-... id)
-	ManagedPolicyARN string        // REVOKE_MANAGED_POLICY_ARN: deny-list customer managed policy
-	Hold             time.Duration // REVOKE_HOLD_HOURS: how long a user stays denied
-	DryRun           bool
+	SCPArn           string // REVOKE_SCP_ARN: deny-list service control policy (ARN or p-... id)
+	ManagedPolicyARN string // REVOKE_MANAGED_POLICY_ARN: deny-list customer managed policy
+	// Hold is REVOKE_HOLD_HOURS: how long a user stays denied. Zero ("auto", the
+	// default) derives it from the longest permission set session duration.
+	Hold            time.Duration
+	IdentityStoreID string // IDENTITY_STORE_ID: picks the Identity Center instance in auto mode
+	DryRun          bool
 }
-
-// DefaultRevokeHoldHours covers the longest IAM role session (12 hours) plus a margin.
-const DefaultRevokeHoldHours = 13
 
 // LoadRevokerFromEnv reads the revoker configuration from the environment.
 func LoadRevokerFromEnv() (RevokerConfig, error) {
@@ -210,13 +210,13 @@ func LoadRevokerFromEnv() (RevokerConfig, error) {
 		Region:           env("AWS_REGION", os.Getenv("AWS_DEFAULT_REGION")),
 		SCPArn:           strings.TrimSpace(os.Getenv("REVOKE_SCP_ARN")),
 		ManagedPolicyARN: strings.TrimSpace(os.Getenv("REVOKE_MANAGED_POLICY_ARN")),
-		Hold:             DefaultRevokeHoldHours * time.Hour,
+		IdentityStoreID:  strings.TrimSpace(os.Getenv("IDENTITY_STORE_ID")),
 		DryRun:           envBool("DRY_RUN"),
 	}
-	if raw := strings.TrimSpace(os.Getenv("REVOKE_HOLD_HOURS")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("REVOKE_HOLD_HOURS")); raw != "" && !strings.EqualFold(raw, "auto") {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 1 {
-			return c, fmt.Errorf("REVOKE_HOLD_HOURS must be a positive integer, got %q", raw)
+			return c, fmt.Errorf("REVOKE_HOLD_HOURS must be \"auto\" or a positive integer, got %q", raw)
 		}
 		c.Hold = time.Duration(n) * time.Hour
 	}

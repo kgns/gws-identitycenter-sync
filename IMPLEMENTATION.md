@@ -214,8 +214,8 @@ Each holds one `Deny * on *` statement per UTC hour in which users were added, w
 hour in the Sid (`GwsSyncRevoke2026121009`) and the user ids in a `StringEquals`
 condition list. So the policies are the whole state: each call reads both, merges them
 (the union, in case an earlier call wrote only one), adds the requested ids to the
-current hour (moving an id that is already listed), drops hours older than
-`REVOKE_HOLD_HOURS` after their end, and writes each policy whose content changed: the
+current hour (moving an id that is already listed), drops hours whose end is more than
+the hold period ago, and writes each policy whose content changed: the
 SCP first. With an empty list it writes the `GwsSyncRevokePlaceholder` statement, which
 matches no user. Statements with other Sids are kept unchanged.
 
@@ -230,8 +230,16 @@ matches no user. Statements with other Sids are kept unchanged.
 - **Hand edits.** Edit both policies or neither: the union brings a removed id back from
   the other policy. A statement under the `GwsSyncRevoke` prefix that is not an hour
   bucket is an error.
-- **Hold period.** Keep `RevokeHoldHours` above the longest permission set session
-  duration. Removing a user earlier gives their remaining sessions their access back.
+- **Hold period.** `REVOKE_HOLD_HOURS=auto` (the default) reads every permission set's
+  session duration on each call (`sso:ListInstances`, `ListPermissionSets`,
+  `DescribePermissionSet`; `IDENTITY_STORE_ID` picks the instance when there are several)
+  and holds users for the longest one plus 1 hour. When the lookup fails it uses 13 hours,
+  which covers the 12-hour maximum, so a failure only keeps users listed longer. A number
+  fixes the period; keep it above the longest session duration. Removing a user earlier
+  gives their remaining sessions their access back. In either mode, shortening a
+  permission set's session duration does not shorten sessions already issued with the
+  old one, so after lowering one, users revoked within the old duration may come off the
+  list before those sessions end.
 
 ## Before you enable this
 

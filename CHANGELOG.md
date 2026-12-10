@@ -13,7 +13,8 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
   groups and are deleted, suspended or archived in Google (`REVOKE_ON`) have their live
   AWS sessions denied by a separate revoker Lambda, through a dedicated SCP and/or
   customer managed policy keyed on `identitystore:userId`, before they are pruned. Each
-  user is held for `RevokeHoldHours` (default 13). Failed revocations defer the user's
+  user is held for `RevokeHoldHours`: by default the longest permission set session
+  duration plus 1 hour, or a fixed number of hours. Failed revocations defer the user's
   deletion and are retried from the state file; `REVOKE_MAX_PER_RUN` (default 10) stops a
   run that would revoke more users at once.
 

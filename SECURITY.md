@@ -38,6 +38,9 @@ Turning on revocation adds a second Lambda, the revoker, with its own role:
 - `iam:GetPolicy`, `GetPolicyVersion`, `ListPolicyVersions`, `CreatePolicyVersion`,
   `DeletePolicyVersion` on the one deny-list managed policy (`RevokeManagedPolicyArn`).
 
+It can also read the permission sets (`sso:ListInstances`, `sso:ListPermissionSets`,
+`sso:DescribePermissionSet`) to derive the hold period.
+
 The sync role gains only `lambda:InvokeFunction` on the revoker. Whoever can change the
 revoker's code or input can deny any Identity Center user in every account the SCP is
 attached to, so treat the revoker like the sync itself. The SCP never applies to the

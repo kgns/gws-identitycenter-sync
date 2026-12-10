@@ -68,8 +68,18 @@ func TestLoadRevokerFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Hold != 13*time.Hour {
-		t.Fatalf("default hold: %s", c.Hold)
+	if c.Hold != 0 {
+		t.Fatalf("default hold should be auto (0): %s", c.Hold)
+	}
+
+	t.Setenv("REVOKE_HOLD_HOURS", "AUTO")
+	if c, err = LoadRevokerFromEnv(); err != nil || c.Hold != 0 {
+		t.Fatalf("auto: %s %v", c.Hold, err)
+	}
+
+	t.Setenv("REVOKE_HOLD_HOURS", "6")
+	if c, err = LoadRevokerFromEnv(); err != nil || c.Hold != 6*time.Hour {
+		t.Fatalf("fixed: %s %v", c.Hold, err)
 	}
 
 	t.Setenv("REVOKE_HOLD_HOURS", "x")

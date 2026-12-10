@@ -17,6 +17,7 @@ import (
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/organizations"
+	"github.com/aws/aws-sdk-go-v2/service/ssoadmin"
 
 	"github.com/kgns/gws-identitycenter-sync/internal/config"
 	"github.com/kgns/gws-identitycenter-sync/internal/logging"
@@ -69,6 +70,7 @@ func handle(ctx context.Context, log *slog.Logger, raw json.RawMessage) (revoke.
 		SCPID:            cfg.SCPArn,
 		ManagedPolicyARN: cfg.ManagedPolicyARN,
 		Hold:             cfg.Hold,
+		HoldSource:       revoke.NewSessionHold(ssoadmin.NewFromConfig(awsCfg), cfg.IdentityStoreID),
 		DryRun:           cfg.DryRun,
 	}, log)
 	if err != nil {
@@ -79,6 +81,7 @@ func handle(ctx context.Context, log *slog.Logger, raw json.RawMessage) (revoke.
 	if err != nil {
 		return resp, err
 	}
-	log.Info("revoke complete", "added", resp.Added, "expired", resp.Expired, "denied", resp.Denied, "updated", resp.Updated, "dryRun", cfg.DryRun)
+	log.Info("revoke complete", "added", resp.Added, "expired", resp.Expired, "denied", resp.Denied,
+		"updated", resp.Updated, "hold_hours", resp.HoldHours, "dryRun", cfg.DryRun)
 	return resp, nil
 }
