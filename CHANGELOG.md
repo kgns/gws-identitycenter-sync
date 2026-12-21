@@ -5,12 +5,27 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version is the deployment
 contract (template parameters / env vars); a breaking change to it bumps the major.
 
-## [Unreleased]
+## [1.1.1] - 2026-12-21
 
 ### Added
 
 - Profile photos: each user's Google profile photo URL (`thumbnailPhotoUrl`) is written as their
-  primary Identity Center photo, and rewritten when Google's photo ETag changes.
+  primary Identity Center photo (type `google-workspace`, with Google's `thumbnailPhotoEtag` kept
+  in its display field). It is rewritten only when the ETag changes, because Google's URL can
+  change without the photo changing. Identity Center stores a photo as a URL of at most 1024
+  characters, so a longer URL is skipped with a warning. A user without a Google photo keeps
+  whatever photo Identity Center has. The first run after upgrading updates every user who has a
+  photo.
+
+### Changed
+
+- Dependencies updated: AWS SDK (`aws-sdk-go-v2` 1.50.0, `smithy-go` 1.30.1), Google API client
+  0.319.0, `grpc` 1.86.0.
+
+## [1.1.0] - 2026-12-16
+
+### Added
+
 - Session revocation (`EnableRevocation`, off by default). Users who leave the synced
   groups and are deleted, suspended or archived in Google (`REVOKE_ON`) have their live
   AWS sessions denied by a separate revoker Lambda, through a dedicated SCP and/or
@@ -23,7 +38,8 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 ### Changed
 
 - Go 1.26.12 and all dependencies updated (AWS SDK, Google API client, `x/net`, `x/text`,
-  `grpc`, OpenTelemetry), which clears every finding `govulncheck` reported.
+  `grpc`, OpenTelemetry), which clears every finding `govulncheck` reported. CI and release
+  builds now take the Go version from `go.mod`.
 
 ## [1.0.1] - 2026-06-26
 
@@ -50,6 +66,7 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 - SAM deployment as a scheduled Lambda; published to the AWS Serverless Application
   Repository.
 
-[Unreleased]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.0.1...HEAD
+[1.1.1]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/kgns/gws-identitycenter-sync/releases/tag/v1.0.0

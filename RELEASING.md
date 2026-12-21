@@ -144,7 +144,8 @@ The returned `ApplicationId` has the form
 ## Cutting a release
 
 1. Update [CHANGELOG.md](CHANGELOG.md).
-2. Tag and push — the tag becomes the published `SemanticVersion`:
+2. Tag and push — the tag becomes the published `SemanticVersion` (the workflow passes it to
+   `sam publish --semantic-version`; `template.yaml` carries no version of its own):
 
    ```bash
    git tag v1.0.0
