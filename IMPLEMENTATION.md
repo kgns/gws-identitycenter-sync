@@ -84,7 +84,7 @@ the Identity Store user (`internal/google` reads, `internal/identitycenter` writ
 | `preferredLanguage` | preferred `languages[].languageCode` (else first) | |
 | `phoneNumbers` | `phones[]` (`value`/`type`/`primary`; `custom` → `customType`) | |
 | `addresses` | `addresses[]` (street/locality/region/postal/country/formatted/type/primary) | |
-| `photos` | `thumbnailPhotoUrl` as the primary photo (type `google-workspace`, display = `thumbnailPhotoEtag`) | Identity Center takes a URL of at most 1024 characters, not photo data; change detection compares the ETag because Google's URL can change without the photo changing |
+| `photos` | `thumbnailPhotoUrl` as the primary photo (type `google-workspace`, display = `thumbnailPhotoEtag`), with `#.png` appended when the URL does not end in `.jpg`, `.jpeg`, `.png` or `.gif` | Identity Center takes a URL of at most 1024 characters, not photo data, and only one whose value ends in one of those extensions; Google's ends in a size option (`=s96-c`), and the fragment is never sent to the server. The suffix is removed again when the photo is read back. The write replaces the user's whole `photos` list, so a photo set by any other means (another type) is removed. Change detection compares the ETag because Google's URL can change without the photo changing. When Identity Center still refuses a photo, the user is created or updated without it and a warning is logged |
 
 **Required-field guard.** A user missing `primaryEmail`, `givenName`, or `familyName` is
 **skipped with a warning** and dropped from its groups' member lists — matching

@@ -195,12 +195,13 @@ func (c *Client) userProfile(ctx context.Context, email string) (model.User, boo
 	}, true, nil
 }
 
-// MaxPhotoURL is the longest photo value Identity Center accepts.
-const MaxPhotoURL = 1024
+// MaxPhotoURL is the longest photo URL that fits the 1024 characters Identity Center
+// accepts once identitycenter.PhotoFileSuffix ("#.png") is appended to it.
+const MaxPhotoURL = 1024 - len("#.png")
 
 // photo returns the user's Google profile photo URL and ETag. Identity Center keeps a
-// photo as a URL of at most MaxPhotoURL characters (photo data does not fit), so a
-// longer URL is skipped.
+// photo as a URL (photo data does not fit), so a URL longer than MaxPhotoURL is
+// skipped.
 func (c *Client) photo(u *admin.User) model.Photo {
 	url := strings.TrimSpace(u.ThumbnailPhotoUrl)
 	if url == "" {

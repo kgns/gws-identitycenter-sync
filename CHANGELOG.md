@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The version is the deployment
 contract (template parameters / env vars); a breaking change to it bumps the major.
 
+## [1.1.2] - 2026-12-21
+
+### Fixed
+
+- Profile photos were refused by Identity Center (`photos: The photo file type is not
+  supported`), and since the photo is written together with the user, every user with a Google
+  photo failed to update, and a new user with one would not have been created. Identity Center
+  only accepts a photo URL that ends in `.jpg`, `.jpeg`, `.png` or `.gif`, so `#.png` (the
+  type Google serves these photos as) is appended to Google's URL, which ends in a size
+  option. The fragment is never sent to the server, so the URL still serves the same image.
+- A photo Identity Center refuses no longer blocks the user: the create, update or rename is
+  retried without the photo, and a warning is logged.
+
 ## [1.1.1] - 2026-12-21
 
 ### Added
@@ -66,6 +79,7 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 - SAM deployment as a scheduled Lambda; published to the AWS Serverless Application
   Repository.
 
+[1.1.2]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/kgns/gws-identitycenter-sync/compare/v1.0.0...v1.0.1

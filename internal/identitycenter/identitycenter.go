@@ -5,8 +5,10 @@ package identitycenter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/identitystore"
@@ -143,6 +145,11 @@ func (c *Client) CreateUser(ctx context.Context, u model.User) (string, error) {
 		in.Photos = []types.Photo{toICPhoto(u.Photo)}
 	}
 	out, err := c.api.CreateUser(ctx, in)
+	if err != nil && in.Photos != nil && isPhotoRejected(err) {
+		c.log.Warn("photo refused, creating the user without it", "email", u.PrimaryEmail, "err", err)
+		in.Photos = nil
+		out, err = c.api.CreateUser(ctx, in)
+	}
 	if err != nil {
 		return "", fmt.Errorf("CreateUser(%s): %w", u.PrimaryEmail, err)
 	}
@@ -155,7 +162,7 @@ func (c *Client) UpdateUser(ctx context.Context, userID string, u model.User) er
 	if c.dryRun {
 		return nil
 	}
-	return c.updateUser(ctx, userID, attrOps(u, false))
+	return c.updateUser(ctx, userID, u.PrimaryEmail, attrOps(u, false))
 }
 
 // RenameUser changes a user's userName (login = email) in place, preserving the
@@ -168,15 +175,27 @@ func (c *Client) RenameUser(ctx context.Context, userID string, u model.User) er
 	if c.dryRun {
 		return nil
 	}
-	return c.updateUser(ctx, userID, attrOps(u, true))
+	return c.updateUser(ctx, userID, u.PrimaryEmail, attrOps(u, true))
 }
 
-func (c *Client) updateUser(ctx context.Context, userID string, ops []types.AttributeOperation) error {
-	_, err := c.api.UpdateUser(ctx, &identitystore.UpdateUserInput{
-		IdentityStoreId: &c.storeID,
-		UserId:          &userID,
-		Operations:      ops,
-	})
+// updateUser applies ops. When Identity Center refuses the photo, the rest is applied
+// without it, so a photo never holds back a user's other attributes or a rename.
+func (c *Client) updateUser(ctx context.Context, userID, email string, ops []types.AttributeOperation) error {
+	update := func(ops []types.AttributeOperation) error {
+		_, err := c.api.UpdateUser(ctx, &identitystore.UpdateUserInput{
+			IdentityStoreId: &c.storeID,
+			UserId:          &userID,
+			Operations:      ops,
+		})
+		return err
+	}
+	err := update(ops)
+	if err != nil && isPhotoRejected(err) {
+		if rest := withoutPhoto(ops); len(rest) < len(ops) {
+			c.log.Warn("photo refused, updating the user without it", "email", email, "err", err)
+			err = update(rest)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("UpdateUser(%s): %w", userID, err)
 	}
@@ -374,8 +393,46 @@ func memberUserID(m types.MemberId) string {
 // ETag, which change detection compares instead of the URL.
 const PhotoType = "google-workspace"
 
+// PhotoFileSuffix is appended to a photo URL that does not end in an image file
+// extension. Identity Center accepts a photo URL only when the value ends in .jpg,
+// .jpeg, .png or .gif, and Google's photo URLs end in a size option (`=s96-c`). The
+// suffix is a URL fragment, which is never sent to the server, so the URL still
+// serves the same image. It names PNG because that is what Google serves for
+// Workspace profile photos; Identity Center accepts either suffix whatever the image
+// is, as it checks only the value.
+const PhotoFileSuffix = "#.png"
+
+var photoExtensions = []string{".jpg", ".jpeg", ".png", ".gif"}
+
+// photoValue is the value Identity Center stores for a photo URL.
+func photoValue(url string) string {
+	lower := strings.ToLower(url)
+	for _, ext := range photoExtensions {
+		if strings.HasSuffix(lower, ext) {
+			return url
+		}
+	}
+	return url + PhotoFileSuffix
+}
+
+// isPhotoRejected reports whether Identity Center refused a request because of its photo.
+func isPhotoRejected(err error) bool {
+	var ve *types.ValidationException
+	return errors.As(err, &ve) && strings.HasPrefix(ve.ErrorMessage(), "photos:")
+}
+
+func withoutPhoto(ops []types.AttributeOperation) []types.AttributeOperation {
+	out := make([]types.AttributeOperation, 0, len(ops))
+	for _, op := range ops {
+		if aws.ToString(op.AttributePath) != "photos" {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
 func toICPhoto(p model.Photo) types.Photo {
-	ph := types.Photo{Value: aws.String(p.URL), Type: aws.String(PhotoType), Primary: true}
+	ph := types.Photo{Value: aws.String(photoValue(p.URL)), Type: aws.String(PhotoType), Primary: true}
 	if p.ETag != "" {
 		ph.Display = aws.String(p.ETag)
 	}
@@ -383,7 +440,7 @@ func toICPhoto(p model.Photo) types.Photo {
 }
 
 func photoDocs(p model.Photo) []map[string]interface{} {
-	m := map[string]interface{}{"value": p.URL, "type": PhotoType, "primary": true}
+	m := map[string]interface{}{"value": photoValue(p.URL), "type": PhotoType, "primary": true}
 	if p.ETag != "" {
 		m["display"] = p.ETag
 	}
@@ -391,7 +448,8 @@ func photoDocs(p model.Photo) []map[string]interface{} {
 }
 
 // photoFromIC returns the user's primary photo (else the first). The ETag is only
-// trusted on a photo this sync wrote.
+// trusted on a photo this sync wrote, and only from such a photo is PhotoFileSuffix
+// removed, so its URL compares equal to Google's.
 func photoFromIC(ps []types.Photo) model.Photo {
 	var pick *types.Photo
 	for i := range ps {
@@ -409,6 +467,7 @@ func photoFromIC(ps []types.Photo) model.Photo {
 	p := model.Photo{URL: aws.ToString(pick.Value)}
 	if aws.ToString(pick.Type) == PhotoType {
 		p.ETag = aws.ToString(pick.Display)
+		p.URL = strings.TrimSuffix(p.URL, PhotoFileSuffix)
 	}
 	return p
 }
