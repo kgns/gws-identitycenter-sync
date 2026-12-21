@@ -32,8 +32,19 @@ type User struct {
 	PreferredLanguage string
 	PhoneNumbers      []PhoneNumber
 	Addresses         []Address
+	// Photo is the Google profile photo, written as the user's primary Identity
+	// Center photo. Empty when the user has none.
+	Photo Photo
 
 	ICUserID string // Identity Store UserId, set when read from / created in IC
+}
+
+// Photo is a profile photo by URL. Google's photo URL may change without the photo
+// changing, so ETag (Google's thumbnailPhotoEtag, kept in the Identity Center photo's
+// display field) decides whether it changed when both sides have one.
+type Photo struct {
+	URL  string
+	ETag string
 }
 
 // PhoneNumber mirrors the Identity Store (and Google) multi-valued phone attribute.
@@ -140,7 +151,22 @@ func UserChanged(desired, current User) bool {
 	if len(desired.Addresses) > 0 && addressesKey(desired.Addresses) != addressesKey(current.Addresses) {
 		return true
 	}
+	if PhotoChanged(desired.Photo, current.Photo) {
+		return true
+	}
 	return false
+}
+
+// PhotoChanged reports whether the desired photo has to be written. Like the other
+// extended attributes, a missing desired photo is never a change.
+func PhotoChanged(desired, current Photo) bool {
+	if desired.URL == "" {
+		return false
+	}
+	if desired.ETag != "" && current.ETag != "" {
+		return desired.ETag != current.ETag
+	}
+	return desired.URL != current.URL
 }
 
 // phonesKey / addressesKey produce order-independent canonical strings so reordering by

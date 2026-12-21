@@ -127,3 +127,18 @@ func TestUserStatus(t *testing.T) {
 		t.Error("a server error must not be reported as a status")
 	}
 }
+
+func TestPhoto(t *testing.T) {
+	c := testClient()
+	if got := c.photo(&admin.User{}); got != (model.Photo{}) {
+		t.Fatalf("no photo URL should yield no photo, got %+v", got)
+	}
+	got := c.photo(&admin.User{ThumbnailPhotoUrl: " https://lh3.example/p ", ThumbnailPhotoEtag: "\"e1\""})
+	if got.URL != "https://lh3.example/p" || got.ETag != "\"e1\"" {
+		t.Fatalf("unexpected photo %+v", got)
+	}
+	long := "https://lh3.example/" + string(make([]byte, MaxPhotoURL))
+	if got := c.photo(&admin.User{ThumbnailPhotoUrl: long}); got.URL != "" {
+		t.Fatal("a URL longer than Identity Center accepts should be skipped")
+	}
+}

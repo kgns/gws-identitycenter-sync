@@ -191,7 +191,26 @@ func (c *Client) userProfile(ctx context.Context, email string) (model.User, boo
 		PreferredLanguage: c.pickLanguage(u.Languages),
 		PhoneNumbers:      c.phoneNumbers(u.Phones),
 		Addresses:         c.addresses(u.Addresses),
+		Photo:             c.photo(u),
 	}, true, nil
+}
+
+// MaxPhotoURL is the longest photo value Identity Center accepts.
+const MaxPhotoURL = 1024
+
+// photo returns the user's Google profile photo URL and ETag. Identity Center keeps a
+// photo as a URL of at most MaxPhotoURL characters (photo data does not fit), so a
+// longer URL is skipped.
+func (c *Client) photo(u *admin.User) model.Photo {
+	url := strings.TrimSpace(u.ThumbnailPhotoUrl)
+	if url == "" {
+		return model.Photo{}
+	}
+	if len(url) > MaxPhotoURL {
+		c.log.Warn("skipping profile photo: URL longer than Identity Center accepts", "email", u.PrimaryEmail, "length", len(url))
+		return model.Photo{}
+	}
+	return model.Photo{URL: url, ETag: strings.TrimSpace(u.ThumbnailPhotoEtag)}
 }
 
 // UserStatus looks up a user by Google id or primary email and reports whether it is

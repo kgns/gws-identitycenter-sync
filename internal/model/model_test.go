@@ -56,3 +56,27 @@ func TestUserChangedExtended(t *testing.T) {
 		t.Fatal("phone value change should be detected")
 	}
 }
+
+func TestPhotoChanged(t *testing.T) {
+	cases := []struct {
+		name             string
+		desired, current Photo
+		want             bool
+	}{
+		{"no desired photo", Photo{}, Photo{URL: "https://a"}, false},
+		{"new photo", Photo{URL: "https://a", ETag: "e1"}, Photo{}, true},
+		{"same etag, rotated url", Photo{URL: "https://b", ETag: "e1"}, Photo{URL: "https://a", ETag: "e1"}, false},
+		{"new etag", Photo{URL: "https://a", ETag: "e2"}, Photo{URL: "https://a", ETag: "e1"}, true},
+		{"no etags, same url", Photo{URL: "https://a"}, Photo{URL: "https://a"}, false},
+		{"no etags, other url", Photo{URL: "https://b"}, Photo{URL: "https://a"}, true},
+	}
+	for _, c := range cases {
+		if got := PhotoChanged(c.desired, c.current); got != c.want {
+			t.Errorf("%s: PhotoChanged = %v, want %v", c.name, got, c.want)
+		}
+	}
+	u := User{GivenName: "J", FamilyName: "D", Photo: Photo{URL: "https://a", ETag: "e1"}}
+	if !UserChanged(u, User{GivenName: "J", FamilyName: "D"}) {
+		t.Fatal("a new photo should make the user changed")
+	}
+}

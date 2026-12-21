@@ -25,7 +25,7 @@ converge — create/update/rename users, create/rename groups, reconcile members
 
 Each user is synced with name (given/family/formatted), display name, primary email,
 and the extended attributes Google provides and the Identity Store API accepts: title,
-preferred language, phone numbers, and addresses. Users missing a field AWS requires
+preferred language, phone numbers, addresses and the profile photo (by URL). Users missing a field AWS requires
 (email / given name / family name) are skipped with a warning. See
 [IMPLEMENTATION.md](IMPLEMENTATION.md#user-attributes-mapped-to-identity-center) for the
 full mapping and the attributes that have no Identity Store home.

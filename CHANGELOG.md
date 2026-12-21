@@ -9,6 +9,8 @@ contract (template parameters / env vars); a breaking change to it bumps the maj
 
 ### Added
 
+- Profile photos: each user's Google profile photo URL (`thumbnailPhotoUrl`) is written as their
+  primary Identity Center photo, and rewritten when Google's photo ETag changes.
 - Session revocation (`EnableRevocation`, off by default). Users who leave the synced
   groups and are deleted, suspended or archived in Google (`REVOKE_ON`) have their live
   AWS sessions denied by a separate revoker Lambda, through a dedicated SCP and/or

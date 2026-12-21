@@ -139,6 +139,9 @@ func (c *Client) CreateUser(ctx context.Context, u model.User) (string, error) {
 	if ad := toICAddresses(u.Addresses); len(ad) > 0 {
 		in.Addresses = ad
 	}
+	if u.Photo.URL != "" {
+		in.Photos = []types.Photo{toICPhoto(u.Photo)}
+	}
 	out, err := c.api.CreateUser(ctx, in)
 	if err != nil {
 		return "", fmt.Errorf("CreateUser(%s): %w", u.PrimaryEmail, err)
@@ -312,6 +315,9 @@ func attrOps(u model.User, rename bool) []types.AttributeOperation {
 	if ad := addressDocs(u.Addresses); len(ad) > 0 {
 		ops = append(ops, types.AttributeOperation{AttributePath: aws.String("addresses"), AttributeValue: document.NewLazyDocument(ad)})
 	}
+	if u.Photo.URL != "" {
+		ops = append(ops, types.AttributeOperation{AttributePath: aws.String("photos"), AttributeValue: document.NewLazyDocument(photoDocs(u.Photo))})
+	}
 	if rename {
 		ops = append(ops, types.AttributeOperation{
 			AttributePath: aws.String("userName"), AttributeValue: document.NewLazyDocument(u.PrimaryEmail),
@@ -345,6 +351,7 @@ func userFromIC(u types.User) model.User {
 			Type: aws.ToString(a.Type), Primary: a.Primary,
 		})
 	}
+	m.Photo = photoFromIC(u.Photos)
 	if m.PrimaryEmail == "" { // fall back to a primary email if userName is unset
 		for _, e := range u.Emails {
 			if e.Primary {
@@ -361,6 +368,49 @@ func memberUserID(m types.MemberId) string {
 		return uid.Value
 	}
 	return ""
+}
+
+// PhotoType marks the photos this sync writes; their display field holds Google's photo
+// ETag, which change detection compares instead of the URL.
+const PhotoType = "google-workspace"
+
+func toICPhoto(p model.Photo) types.Photo {
+	ph := types.Photo{Value: aws.String(p.URL), Type: aws.String(PhotoType), Primary: true}
+	if p.ETag != "" {
+		ph.Display = aws.String(p.ETag)
+	}
+	return ph
+}
+
+func photoDocs(p model.Photo) []map[string]interface{} {
+	m := map[string]interface{}{"value": p.URL, "type": PhotoType, "primary": true}
+	if p.ETag != "" {
+		m["display"] = p.ETag
+	}
+	return []map[string]interface{}{m}
+}
+
+// photoFromIC returns the user's primary photo (else the first). The ETag is only
+// trusted on a photo this sync wrote.
+func photoFromIC(ps []types.Photo) model.Photo {
+	var pick *types.Photo
+	for i := range ps {
+		if ps[i].Primary {
+			pick = &ps[i]
+			break
+		}
+	}
+	if pick == nil && len(ps) > 0 {
+		pick = &ps[0]
+	}
+	if pick == nil {
+		return model.Photo{}
+	}
+	p := model.Photo{URL: aws.ToString(pick.Value)}
+	if aws.ToString(pick.Type) == PhotoType {
+		p.ETag = aws.ToString(pick.Display)
+	}
+	return p
 }
 
 // toICPhones / toICAddresses build the typed values for CreateUser.
